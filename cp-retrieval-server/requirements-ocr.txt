@@ -1,0 +1,5 @@
+paddlepaddle==3.2.0
+paddleocr==3.7.0
+paddlex==3.7.2
+numpy==2.3.5
+Pillow==12.1.0

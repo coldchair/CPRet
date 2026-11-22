@@ -9,6 +9,7 @@ query_logs/
 .benchmark/
 .playwright-cli/
 .cache/
+.venv-ocr
 __pycache__/
 search_stats.json*
 search_time_stats.json*

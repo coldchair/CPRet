@@ -51,6 +51,14 @@ usage() {
   （服务启动/热更新时会在后台自动建索引；缓存缺失时自动抽取，期间样例搜索返回"加载中"）
   SAMPLE_SEARCH=0 关闭样例搜索；SAMPLE_CACHE_DIR 指定缓存目录（默认 .runtime/samples）。
 
+截图识别（可选，独立 CPU 进程，不与 vLLM 混装）：
+  在独立 Python 3.11 环境安装 requirements-ocr.txt。
+  OCR_PYTHON=/path/to/ocr/bin/python OCR_MODEL_DIR=/path/to/official_models bash run.sh start
+  OCR_MODEL_DIR 下需预置 PP-OCRv5_mobile_det、PP-OCRv5_mobile_rec 两个模型目录。
+  自动发现 .venv-ocr/bin/python；模型目录默认 .cache/ocr；OCR_ENABLED=0 关闭。
+  OCR_THREADS=4、OCR_TIMEOUT=30、OCR_STARTUP_TIMEOUT=90 可调整线程与超时。
+  支持 PNG/JPG/WebP（8 MB、1200 万像素）；图片只在内存处理，识别后校对再搜索。
+
 说明：
   新 JSONL 必须包含已有题目；构建保留旧行号，缺失旧题会拒绝发布。
   从 2048 升级题库到 8192 时，旧长题也要重算；兼容的短题及完全重复题复用向量。
@@ -102,6 +110,10 @@ case "$command" in
     export VLLM_MAX_NUM_BATCHED_TOKENS="${VLLM_MAX_NUM_BATCHED_TOKENS:-2048}"
     export VLLM_LONG_PREFILL_THRESHOLD="${VLLM_LONG_PREFILL_THRESHOLD:-512}"
     export VLLM_WORKER_MULTIPROC_METHOD="${VLLM_WORKER_MULTIPROC_METHOD:-spawn}"
+    if [[ -z "${OCR_PYTHON:-}" && -x "$APP_DIR/.venv-ocr/bin/python" ]]; then
+      export OCR_PYTHON="$APP_DIR/.venv-ocr/bin/python"
+    fi
+    export OCR_MODEL_DIR="${OCR_MODEL_DIR:-$APP_DIR/.cache/ocr}"
     if [[ -f "$APP_DIR/local/query_log.py" && "${QUERY_LOG:-1}" != "0" ]]; then
       exec "$PYTHON" -m local.query_log
     fi

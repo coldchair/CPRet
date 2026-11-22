@@ -47,6 +47,35 @@
         <p class="sample-hint">{{ t.sample_hint }}</p>
       </div>
       {% endif %}
+      {% if ocr_enabled %}
+      <div class="ocr-tools" id="ocr-tools">
+        <input type="file" id="ocr-file" accept="image/png,image/jpeg,image/webp" hidden>
+        <button type="button" class="btn btn-ghost btn-sm" id="ocr-upload">{{ '截图识别' if lang == 'zh' else 'Read screenshot' }}</button>
+        <span class="ocr-hint">{{ '上传、拖入或粘贴截图 · PNG / JPG / WebP，最多 8 MB · 识别后请校对' if lang == 'zh' else 'Upload, drop or paste · PNG / JPG / WebP, up to 8 MB · Review before searching' }}</span>
+        <span id="ocr-status" class="ocr-status" role="status" aria-live="polite"></span>
+      </div>
+      <section id="ocr-review" class="ocr-review is-hidden" aria-label="{{ '校对识别结果' if lang == 'zh' else 'Review recognised text' }}">
+        <p class="sample-label">{{ '校对识别结果（样例只取首组，公式可能不准确）' if lang == 'zh' else 'Review recognised text (first sample only; formulas may be inaccurate)' }}</p>
+        <label id="ocr-text-field" class="sample-field">
+          <span class="sample-label">{{ t.mode_text }}</span>
+          <textarea id="ocr-text" class="query-input" rows="6" spellcheck="false"></textarea>
+        </label>
+        {% if sample_search_enabled %}
+        <div id="ocr-sample-fields" class="sample-grid is-hidden">
+          <label class="sample-field"><span class="sample-label">{{ t.sample_input_label }}</span>
+            <textarea id="ocr-input" class="query-input sample-input" rows="6" maxlength="{{ sample_max_chars }}" spellcheck="false"></textarea>
+          </label>
+          <label class="sample-field"><span class="sample-label">{{ t.sample_output_label }}</span>
+            <textarea id="ocr-output" class="query-input sample-input" rows="6" maxlength="{{ sample_max_chars }}" spellcheck="false"></textarea>
+          </label>
+        </div>
+        {% endif %}
+        <div class="ocr-review-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="ocr-apply">{{ '填入搜索框' if lang == 'zh' else 'Use this text' }}</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="ocr-cancel">{{ '取消' if lang == 'zh' else 'Cancel' }}</button>
+        </div>
+      </section>
+      {% endif %}
       <div class="query-actions">
         <span class="example-group" data-panel="text" role="group" aria-label="{{ t.template_btn }}">
           <label class="example-label" for="example-select">💡 {{ t.template_btn }}</label>
@@ -157,11 +186,16 @@
   "insights": insights,
   "params": params,
   "templates": example_queries,
-  "sampleExamples": sample_examples
+  "sampleExamples": sample_examples,
+  "ocrApi": url_for('api_ocr') if ocr_enabled else none,
+  "ocrToken": ocr_token,
+  "ocrMaxBytes": ocr_max_bytes,
+  "ocrTimeoutMs": ocr_timeout_ms
 } | tojson }}</script>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ static_v('js/insights.js') }}" defer></script>
 <script src="{{ static_v('js/search.js') }}" defer></script>
+{% if ocr_enabled %}<script src="{{ static_v('js/ocr.js') }}" defer></script>{% endif %}
 {% endblock %}

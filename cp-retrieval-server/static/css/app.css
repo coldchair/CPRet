@@ -274,6 +274,17 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius
 .is-loading .spinner { display: inline-block; }
 .is-loading svg { display: none; }
 
+.ocr-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; border-top: 1px solid var(--border); }
+.ocr-hint { flex: 1; min-width: 180px; color: var(--text-3); font-size: 12px; }
+.ocr-status { flex-basis: 100%; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.ocr-status:empty { display: none; }
+.ocr-status.is-error { color: var(--red); }
+.ocr-review { margin: 0 14px 14px; padding: 14px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-sunk); }
+.ocr-review > p { margin: 0 0 10px; }
+.ocr-review .sample-grid { padding: 0; }
+.ocr-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.query-wrap.is-dragover { outline: 2px dashed var(--blue); outline-offset: 3px; }
+
 /* ---------- OJ filter (on hero) ---------- */
 .oj-filter { margin-top: 18px; }
 .oj-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 10px; }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from flask import Flask, g, jsonify, render_template, request, session, url_for
+from flask import Flask, Request, g, jsonify, render_template, request, session, url_for
 from markupsafe import Markup, escape
 from werkzeug.datastructures import MultiDict
 
@@ -378,11 +379,31 @@ def init_search_stats_memory() -> None:
         _search_stats_mem = loaded
 
 
+class UploadRequest(Request):
+    def _get_file_stream(self, *args, **kwargs):
+        if self.endpoint == "api_ocr":
+            return io.BytesIO()
+        return super()._get_file_stream(*args, **kwargs)
+
+
 app = Flask(__name__)
+app.request_class = UploadRequest
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 app.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 _search_contexts = SearchContextStore()
+
+from retrieval.ocr_service import MAX_IMAGE_BYTES, OcrError, OcrService, prepare_image
+from retrieval.ocr_text import split_sample_text
+
+_ocr_python = os.getenv("OCR_PYTHON", "").strip()
+ocr_service = OcrService(
+    _ocr_python, os.getenv("OCR_MODEL_DIR", os.path.join(_APP_DIR, ".cache", "ocr")),
+    timeout=env_number("OCR_TIMEOUT", 30, 5, 120),
+    startup_timeout=env_number("OCR_STARTUP_TIMEOUT", 90, 10, 180),
+    threads=env_number("OCR_THREADS", 4, 1, 8, int),
+) if _ocr_python and env_flag("OCR_ENABLED", True) else None
+_ocr_upload_lock = threading.Lock()
 
 
 from encoder.async_pooler import EncoderBusyError, EncoderTimeoutError
@@ -402,6 +423,42 @@ def query_owner() -> str:
     if "query_owner" not in session:
         session["query_owner"] = secrets.token_urlsafe(24)
     return session["query_owner"]
+
+
+@app.post("/api/ocr")
+def api_ocr():
+    if ocr_service is None:
+        return jsonify({"error": "ocr_unavailable"}), 503
+    token, supplied = session.get("ocr_token"), request.headers.get("X-OCR-Token", "")
+    if not token or not supplied.isascii() or not secrets.compare_digest(token, supplied):
+        return jsonify({"error": "ocr_forbidden"}), 403
+    if not _ocr_upload_lock.acquire(blocking=False):
+        return jsonify({"error": "ocr_busy"}), 503, {"Retry-After": "1"}
+    try:
+        mode = request.form.get("mode", "text")
+        if mode not in SEARCH_MODES or len(request.files.getlist("image")) != 1:
+            raise OcrError("ocr_invalid_image")
+        image = prepare_image(request.files["image"].stream)
+        started = time.perf_counter()
+        text = ocr_service.recognise(image, mode)
+        payload = {"text": text, "mode": mode, "elapsed": round((time.perf_counter() - started) * 1000, 1)}
+        if mode == "sample":
+            inp, out, labelled = split_sample_text(text)
+            if len(inp) > SAMPLE_MAX_CHARS or len(out) > SAMPLE_MAX_CHARS:
+                raise OcrError("sample_too_long", 422)
+            payload.update(input=inp, output=out, labelled=labelled)
+        return jsonify(payload)
+    except OcrError as error:
+        return jsonify({"error": error.code}), error.status
+    finally:
+        _ocr_upload_lock.release()
+
+
+@app.after_request
+def protect_ocr_response(response):
+    if request.endpoint == "api_ocr":
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def search_request_args() -> MultiDict:
@@ -587,6 +644,11 @@ def initialize_retriever() -> None:
 
 @app.before_request
 def acquire_retrieval_snapshot():
+    if request.endpoint == "api_ocr":
+        request.max_content_length = MAX_IMAGE_BYTES + 65536
+        request.max_form_memory_size = 128 * 1024
+        request.max_form_parts = 4
+        return
     if request.endpoint == "estimate_eta":
         payload = request.get_json(silent=True) or {}
         g.eta_payload = payload if isinstance(payload, dict) else {}
@@ -1085,6 +1147,10 @@ def _common_context(lang: str) -> Dict[str, Any]:
         "sample_examples": SAMPLE_EXAMPLES,
         "sample_search_enabled": sample_service is not None,
         "sample_max_chars": SAMPLE_MAX_CHARS,
+        "ocr_enabled": ocr_service is not None,
+        "ocr_token": session.setdefault("ocr_token", secrets.token_urlsafe(32)) if ocr_service else None,
+        "ocr_max_bytes": MAX_IMAGE_BYTES,
+        "ocr_timeout_ms": int((ocr_service.timeout + ocr_service.startup_timeout + 10) * 1000) if ocr_service else 0,
         "fuzzy_limit": FUZZY_LIMIT,
         "exact_limit": EXACT_LIMIT,
         "mock_mode": MOCK_MODEL,
