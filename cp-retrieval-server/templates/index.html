@@ -18,12 +18,37 @@
     <input type="hidden" name="mmr" id="param-mmr" value="{{ '1' if params.mmr else '' }}">
     <input type="hidden" name="dedup" id="param-dedup" value="{{ '' if params.dedup else '0' }}">
     <input type="hidden" name="cluster" id="param-cluster" value="{{ params.cluster if params.cluster is not none else '' }}">
+    <input type="hidden" name="mode" id="param-mode" value="{{ search_mode }}">
 
-    <div class="query-wrap">
-      <textarea id="query-box" name="q" class="query-input" rows="7"
-                placeholder="{{ t.placeholder }}">{{ query }}</textarea>
+    {% if sample_search_enabled %}
+    <div class="mode-tabs" role="tablist" aria-label="{{ t.mode_text }} / {{ t.mode_sample }}">
+      <button type="button" role="tab" class="mode-tab" data-mode="text" aria-selected="{{ 'true' if search_mode == 'text' else 'false' }}">📝 {{ t.mode_text }}</button>
+      <button type="button" role="tab" class="mode-tab" data-mode="sample" aria-selected="{{ 'true' if search_mode == 'sample' else 'false' }}">🧾 {{ t.mode_sample }}</button>
+    </div>
+    {% endif %}
+
+    <div class="query-wrap" data-mode="{{ search_mode }}">
+      <div class="mode-panel" data-panel="text">
+        <textarea id="query-box" name="q" class="query-input" rows="7"
+                  placeholder="{{ t.placeholder }}">{{ query }}</textarea>
+      </div>
+      {% if sample_search_enabled %}
+      <div class="mode-panel sample-grid" data-panel="sample">
+        <label class="sample-field">
+          <span class="sample-label">{{ t.sample_input_label }}</span>
+          <textarea id="sample-input" name="input" class="query-input sample-input" rows="7" spellcheck="false"
+                    maxlength="{{ sample_max_chars }}" placeholder="{{ t.sample_input_ph }}">{{ sample_input }}</textarea>
+        </label>
+        <label class="sample-field">
+          <span class="sample-label">{{ t.sample_output_label }} <span class="sample-optional">· {{ t.sample_optional }}</span></span>
+          <textarea id="sample-output" name="output" class="query-input sample-input" rows="7" spellcheck="false"
+                    maxlength="{{ sample_max_chars }}" placeholder="{{ t.sample_output_ph }}">{{ sample_output }}</textarea>
+        </label>
+        <p class="sample-hint">{{ t.sample_hint }}</p>
+      </div>
+      {% endif %}
       <div class="query-actions">
-        <span class="example-group" role="group" aria-label="{{ t.template_btn }}">
+        <span class="example-group" data-panel="text" role="group" aria-label="{{ t.template_btn }}">
           <label class="example-label" for="example-select">💡 {{ t.template_btn }}</label>
           <select id="example-select" class="example-select" title="{{ t.example_select }}">
             {% for ex in example_queries %}
@@ -34,7 +59,15 @@
           <button type="button" class="btn btn-ghost btn-sm" data-example="short">{{ t.example_short }}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-example="full">{{ t.example_full }}</button>
         </span>
-        <a class="btn btn-text btn-sm" href="https://github.com/coldchair/CPRet/blob/main/TestCases.md"
+        {% if sample_search_enabled %}
+        <span class="example-group" data-panel="sample" role="group" aria-label="{{ t.sample_examples }}">
+          <span class="example-label">💡 {{ t.sample_examples }}</span>
+          {% for ex in sample_examples %}
+          <button type="button" class="btn btn-ghost btn-sm" data-sample-example="{{ loop.index0 }}">{{ t[ex.key] }}</button>
+          {% endfor %}
+        </span>
+        {% endif %}
+        <a class="btn btn-text btn-sm" data-panel="text" href="https://github.com/coldchair/CPRet/blob/main/TestCases.md"
            target="_blank" rel="noopener noreferrer">🧪 {{ t.example_report }}</a>
         <span class="spacer"></span>
         <span class="kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
@@ -65,7 +98,12 @@
     </div>
   </form>
 
-  <div id="search-error" class="notice notice-warn{% if not query_error %} is-hidden{% endif %}" role="alert">{% if query_error %}{{ '搜索上下文已过期或不可用，请重新输入查询。' if lang == 'zh' else 'Search context expired or is unavailable. Please enter the query again.' }}{% endif %}</div>
+  <div id="search-error" class="notice notice-warn{% if not query_error and not sample_status %} is-hidden{% endif %}" role="alert">
+    {%- if query_error == 'sample_too_long' %}{{ t.sample_too_long }}
+    {%- elif query_error %}{{ '搜索上下文已过期或不可用，请重新输入查询。' if lang == 'zh' else 'Search context expired or is unavailable. Please enter the query again.' }}
+    {%- elif sample_status == 'loading' %}{{ t.sample_loading }}
+    {%- elif sample_status %}{{ t.sample_unavailable }}{% endif -%}
+  </div>
 
   <div id="search-progress-wrapper" class="progress-card is-hidden" aria-live="polite">
     <div class="progress-head">
@@ -100,7 +138,7 @@
 </section>
 
 <div id="search-results">
-  {% if query %}
+  {% if has_query and not sample_status %}
   {% include "_search_results.html" %}
   {% endif %}
 </div>
@@ -111,13 +149,15 @@
   "etaUrl": url_for('estimate_eta'),
   "problemUrl": url_for('problem', pid=0),
   "lang": lang,
-  "hasQuery": (query != ""),
+  "hasQuery": has_query and not sample_status,
+  "mode": search_mode,
   "queryId": query_id,
   "page": page,
   "meta": {"elapsed": elapsed, "estimated_ms": estimated_ms, "query_token_count": query_token_count},
   "insights": insights,
   "params": params,
-  "templates": example_queries
+  "templates": example_queries,
+  "sampleExamples": sample_examples
 } | tojson }}</script>
 {% endblock %}
 

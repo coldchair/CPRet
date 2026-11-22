@@ -17,22 +17,41 @@
   var inMmr = $("param-mmr");
   var inDedup = $("param-dedup");
   var inCluster = $("param-cluster");
+  var inMode = $("param-mode");
+  var sampleIn = $("sample-input");
+  var sampleOut = $("sample-output");
+  var queryWrap = document.querySelector(".query-wrap");
 
   var searchElapsedTimer = null;
   var searchLoading = false;
   var queryId = PAGE.queryId || null;
   var committedParams = null;
+  var URL_DROP = ["q", "count", "input", "output"];
 
   // ---------- helpers ----------
   function ojBoxes() { return Array.prototype.slice.call(document.querySelectorAll(".oj-checkbox")); }
+
+  function currentMode() { return inMode && inMode.value === "sample" && sampleIn ? "sample" : "text"; }
+
+  function setMode(mode) {
+    if (!inMode) return;
+    inMode.value = mode === "sample" ? "sample" : "text";
+    if (queryWrap) queryWrap.setAttribute("data-mode", inMode.value);
+    document.querySelectorAll(".mode-tab[data-mode]").forEach(function (tab) {
+      tab.setAttribute("aria-selected", tab.getAttribute("data-mode") === inMode.value ? "true" : "false");
+    });
+  }
 
   function buildSearchParams(page) {
     var params = new URLSearchParams();
     var boxes = ojBoxes();
     var allChecked = boxes.length > 0 && boxes.every(function (b) { return b.checked; });
+    var sample = currentMode() === "sample";
     new FormData(form).forEach(function (v, k) {
       if (VIEW_KEYS[k] && v === "") return;
       if (k === "oj" && allChecked) return; // server default = all OJs
+      if (k === "mode" && !sample) return;
+      if (sample ? k === "q" : (k === "input" || k === "output")) return;
       params.append(k, v);
     });
     if (boxes.length && !boxes.some(function (b) { return b.checked; })) params.set("oj", "");
@@ -40,10 +59,13 @@
     return params;
   }
 
+  function dropQueryText(params) {
+    URL_DROP.forEach(function (k) { params.delete(k); });
+  }
+
   function syncBrowserUrl(params, push) {
     params = new URLSearchParams(params);
-    params.delete("q");
-    params.delete("count");
+    dropQueryText(params);
     if (queryId) params.set("qid", queryId);
     else params.delete("qid");
     var url = PAGE.indexUrl + (params.toString() ? "?" + params.toString() : "");
@@ -139,8 +161,7 @@
   function problemLink(pid) {
     var base = String(PAGE.problemUrl || "/p/0").replace(/0$/, String(pid));
     var p = new URLSearchParams(committedParams || "");
-    p.delete("q");
-    p.delete("count");
+    dropQueryText(p);
     p.set("lang", PAGE.lang || "zh");
     if (queryId) p.set("qid", queryId);
     return base + "?" + p.toString();
@@ -151,7 +172,7 @@
     window.CPRetInsights.render(ins, params, {
       onCluster: function (cid) {
         inCluster.value = (cid === null || cid === undefined) ? "" : String(cid);
-        runSearch(1, { count: false, push: false });
+        rerun(1, { count: false, push: false });
       },
       linkFor: problemLink
     });
@@ -164,13 +185,44 @@
     inCluster.value = (params.cluster === null || params.cluster === undefined) ? "" : String(params.cluster);
   }
 
+  function showError(message) {
+    var errorNode = $("search-error");
+    if (!errorNode) return;
+    errorNode.textContent = message;
+    errorNode.classList.remove("is-hidden");
+  }
+
+  function errorMessage(status, code) {
+    var en = PAGE.lang === "en";
+    if (code === "sample_index_loading") return I.sample_loading || "Sample index is loading.";
+    if (code === "sample_index_unavailable") return I.sample_unavailable || "Sample search is unavailable.";
+    if (code === "sample_too_long") return I.sample_too_long || "Sample is too long.";
+    if (status === 413) return en ? "Query is too large. Please shorten it." : "查询过大，请缩短后重试。";
+    return en ? "Search failed. Your query is preserved; please retry." : "搜索失败，查询已保留，请重试。";
+  }
+
   // ---------- main search ----------
   function runSearch(page, opts) {
     opts = opts || {};
     var count = opts.count !== false;
     var push = opts.push !== false;
-    var query = (box.value || "").trim();
-    if (!query || searchLoading) return;
+    var sample = currentMode() === "sample";
+    if (searchLoading) return;
+    var query = "";
+    if (sample) {
+      var maxChars = Number(sampleIn.getAttribute("maxlength")) || 20000;
+      if (!sampleIn.value.trim() && !sampleOut.value.trim()) {
+        if (count) showError(I.sample_need_input || "Please enter a sample.");
+        return;
+      }
+      if (sampleIn.value.length > maxChars || sampleOut.value.length > maxChars) {
+        showError(I.sample_too_long || "Sample is too long.");
+        return;
+      }
+    } else {
+      query = (box.value || "").trim();
+      if (!query) return;
+    }
 
     var params = buildSearchParams(page);
     var reqParams = new URLSearchParams(params);
@@ -188,8 +240,12 @@
 
     searchLoading = true;
     setSearchSubmitDisabled(true);
-    showSearchLoading();
-    if (count) prefetchEta(query);
+    if (sample) {
+      hideSearchProgress();
+    } else {
+      showSearchLoading();
+      if (count) prefetchEta(query);
+    }
 
     fetch(PAGE.searchApi, {
       method: "POST",
@@ -197,8 +253,13 @@
       body: JSON.stringify(body)
     })
       .then(function (resp) {
-        if (!resp.ok) throw new Error(String(resp.status));
-        return resp.json();
+        if (resp.ok) return resp.json();
+        return resp.json().catch(function () { return {}; }).then(function (data) {
+          var err = new Error(String(resp.status));
+          err.status = resp.status;
+          err.code = data && data.error;
+          throw err;
+        });
       })
       .then(function (data) {
         if (resultsRoot) resultsRoot.innerHTML = data.html || "";
@@ -208,21 +269,17 @@
         params.set("dedup", data.params.dedup ? "1" : "0");
         if (data.params.cluster === null) params.delete("cluster");
         else params.set("cluster", String(data.params.cluster));
-        params.delete("q");
+        dropQueryText(params);
         committedParams = new URLSearchParams(params);
         renderInsights(data.insights, data.params);
-        finishSearchLoading(data);
+        if (data.mode === "sample") hideSearchProgress();
+        else finishSearchLoading(data);
         syncBrowserUrl(committedParams, push);
         if (opts.scroll && resultsRoot) resultsRoot.scrollIntoView({ behavior: "smooth", block: "start" });
       })
       .catch(function (error) {
         hideSearchProgress();
-        if (errorNode) {
-          errorNode.textContent = PAGE.lang === "en"
-            ? (error.message === "413" ? "Query is too large. Please shorten it." : "Search failed. Your query is preserved; please retry.")
-            : (error.message === "413" ? "查询过大，请缩短后重试。" : "搜索失败，查询已保留，请重试。");
-          errorNode.classList.remove("is-hidden");
-        }
+        showError(errorMessage(error.status, error.code));
       })
       .finally(function () {
         searchLoading = false;
@@ -252,14 +309,39 @@
     });
   }
 
-  if (box) {
-    box.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        if (form.requestSubmit) form.requestSubmit();
-        else form.dispatchEvent(new Event("submit", { cancelable: true }));
-      }
+  function submitOnCtrlEnter(e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (form.requestSubmit) form.requestSubmit();
+      else form.dispatchEvent(new Event("submit", { cancelable: true }));
+    }
+  }
+  [box, sampleIn, sampleOut].forEach(function (node) {
+    if (node) node.addEventListener("keydown", submitOnCtrlEnter);
+  });
+
+  document.querySelectorAll(".mode-tab[data-mode]").forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      setMode(tab.getAttribute("data-mode"));
+      var target = currentMode() === "sample" ? sampleIn : box;
+      if (target) target.focus();
     });
+  });
+
+  document.querySelectorAll("[data-sample-example]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var ex = (PAGE.sampleExamples || [])[Number(btn.getAttribute("data-sample-example"))] || {};
+      if (sampleIn) sampleIn.value = ex.input || "";
+      if (sampleOut) sampleOut.value = ex.output || "";
+      if (sampleIn) sampleIn.focus();
+    });
+  });
+
+  // Paging / toggles refer to the results on screen, so go back to the mode that produced them.
+  var committedMode = PAGE.hasQuery ? (PAGE.mode || "text") : null;
+  function rerun(page, opts) {
+    if (committedMode && committedMode !== currentMode()) setMode(committedMode);
+    runSearch(page, opts);
   }
 
   var exampleSelect = $("example-select");
@@ -285,7 +367,7 @@
       if (clear) {
         e.preventDefault();
         inCluster.value = "";
-        runSearch(1, { count: false, push: false });
+        rerun(1, { count: false, push: false });
         return;
       }
       var link = e.target.closest("a.page-link[data-page]");
@@ -295,7 +377,7 @@
       e.preventDefault();
       var page = parseInt(link.getAttribute("data-page"), 10);
       if (!Number.isFinite(page) || page < 1) return;
-      runSearch(page, { count: false, scroll: true });
+      rerun(page, { count: false, scroll: true });
     });
 
     resultsRoot.addEventListener("change", function (e) {
@@ -307,7 +389,7 @@
         inDedup.value = t.checked ? "" : "0";
         inCluster.value = ""; // cluster ids may change
       }
-      runSearch(1, { count: false, push: false });
+      rerun(1, { count: false, push: false });
     });
   }
 

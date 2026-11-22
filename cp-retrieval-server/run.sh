@@ -46,6 +46,11 @@ usage() {
   bash run.sh evaluate-relevance
   bash run.sh test                          # tests/ 与 local/ 的单元测试
 
+样例搜索：
+  bash run.sh samples updates/2026-11/problems.jsonl --stats  # 预先抽取样例缓存并打印覆盖率
+  （服务启动/热更新时会在后台自动建索引；缓存缺失时自动抽取，期间样例搜索返回"加载中"）
+  SAMPLE_SEARCH=0 关闭样例搜索；SAMPLE_CACHE_DIR 指定缓存目录（默认 .runtime/samples）。
+
 说明：
   新 JSONL 必须包含已有题目；构建保留旧行号，缺失旧题会拒绝发布。
   从 2048 升级题库到 8192 时，旧长题也要重算；兼容的短题及完全重复题复用向量。
@@ -125,6 +130,10 @@ case "$command" in
     ;;
   compute)
     exec "$PYTHON" -m scripts.compute_embs "$@"
+    ;;
+  samples)
+    [[ $# -ge 1 ]] || { usage; exit 2; }
+    exec "$PYTHON" -m retrieval.samples "$@"
     ;;
   evaluate-context)
     require_dir benchmarks

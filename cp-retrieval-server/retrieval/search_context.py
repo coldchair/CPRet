@@ -31,8 +31,14 @@ class SearchContextStore:
             if entry[2] <= now:
                 self._remove(key)
 
-    def put(self, owner: str, query: str, existing: str | None = None) -> str:
-        size = len(query.encode("utf-8"))
+    def put(self, owner: str, query: str | tuple[str, ...], existing: str | None = None) -> str:
+        """``query`` is a string, or a tuple of strings for structured (e.g. sample) queries."""
+        parts = (query,) if isinstance(query, str) else tuple(query)
+        if not all(isinstance(part, str) for part in parts):
+            raise ValueError("invalid_query")
+        if not isinstance(query, str):
+            query = parts
+        size = sum(len(part.encode("utf-8")) for part in parts)
         if size > self._max_query_bytes:
             raise ValueError("query_too_large")
         with self._lock:
@@ -55,7 +61,7 @@ class SearchContextStore:
             self._bytes += size
             return key
 
-    def get(self, owner: str, key: str) -> str | None:
+    def get(self, owner: str, key: str) -> str | tuple[str, ...] | None:
         if not isinstance(key, str) or len(key) > 64:
             return None
         with self._lock:

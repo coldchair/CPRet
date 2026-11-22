@@ -10,7 +10,7 @@ cp-retrieval-server/
 ├── app.py              # Flask entry point (web UI + /api/search)
 ├── run.sh              # Unified command entry (start / status / build / reload ...)
 ├── encoder/            # Query encoders: vLLM (sync/async), sentence_transformers, mock
-├── retrieval/          # Problem data loading, search context, result insights
+├── retrieval/          # Problem data loading, search context, result insights, sample search
 ├── admin/              # Hot updates: local Unix-socket admin, bundle preparation
 ├── scripts/            # download.py, compute_embs.py, example.py
 ├── templates/ static/  # Web front end
@@ -118,6 +118,28 @@ curl -X POST http://127.0.0.1:5000/api/search \
 ```
 
 Legacy `GET /api/search?q=...` is still accepted for compatibility.
+
+### Search by sample input/output
+
+Switch to **Sample I/O** in the web UI (or send `"mode": "sample"`) and paste a sample input, a sample output, or both:
+
+```bash
+curl -X POST http://127.0.0.1:5000/api/search \
+  -H 'Content-Type: application/json' \
+  -d '{"mode": "sample", "input": "6 6 4", "output": "4"}'
+```
+
+* **Exact matches first**: whitespace and line breaks are ignored, matching is case-sensitive, numbers are compared as text.
+  LeetCode samples also match when only the values are pasted (e.g. `[2,7,11,15]` / `9` for `nums = [2,7,11,15], target = 9`).
+* **Then partial matches** ranked by token 1/3-gram overlap (query coverage + sample coverage); at most 1000 problems,
+  with an adaptive threshold when there are more. Queries with fewer than 3 tokens use exact matching only.
+* "Merge duplicates" folds problems with identical samples; each result shows which sample matched.
+* Each box accepts up to 20,000 characters. The OJ filter applies.
+* Samples are extracted from problem statements (about 83% of problems) into `.runtime/samples/` (keyed by the
+  problems file checksum) and indexed in a background thread at startup and after each hot update (~10 s, ~300 MB RAM).
+  Until the first index is ready, sample searches return `503 sample_index_loading`.
+  Pre-build the cache with `bash run.sh samples updates/2026-11/problems.jsonl --stats`.
+  `SAMPLE_SEARCH=0` disables the feature; `SAMPLE_CACHE_DIR` changes the cache location.
 
 ## 6. About the Dataset
 

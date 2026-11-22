@@ -1,4 +1,72 @@
-{% if query %}
+{% if has_query %}
+{% set _detail_args = dict(lang=lang, qid=query_id, page=page, oj=oj_link, mmr=('1' if params.mmr else '0'), dedup=('1' if params.dedup else '0'), cluster=params.cluster) %}
+{% if search_mode == 'sample' %}
+{% set sm = sample_meta or {} %}
+<div class="results-toolbar glass">
+  <p class="summary">
+    {{ t.sample_summary.format(exact=sm.exact or 0, fuzzy=sm.fuzzy or 0, page=page, max_page=max_page, elapsed=elapsed) | safe }}
+    {% if sm.folded %}<span class="muted"> · {{ t.dup_groups.format(n=sm.folded) }}</span>{% endif %}
+  </p>
+  <div class="toggles">
+    <label class="switch" title="{{ t.sample_dedup_tip }}">
+      <input type="checkbox" data-toggle="dedup" {% if params.dedup %}checked{% endif %}>
+      <span class="switch-track"></span>
+      <span>{{ t.dedup_label }}</span>
+    </label>
+  </div>
+  {% if sm.skipped or sm.truncated_fuzzy or sm.truncated_exact %}
+  <p class="sample-notes">
+    {% if sm.skipped %}<span>ⓘ {{ t.sample_short }}</span>{% endif %}
+    {% if sm.truncated_exact %}<span>ⓘ {{ t.sample_exact_truncated.format(raw=sm.exact_total, limit=exact_limit) }}</span>{% endif %}
+    {% if sm.truncated_fuzzy %}<span>ⓘ {{ t.sample_truncated.format(raw=sm.fuzzy_total, limit=fuzzy_limit) }}{% if sm.threshold is not none %} (≥ {{ "%.0f"|format(sm.threshold * 100) }}%){% endif %}</span>{% endif %}
+  </p>
+  {% endif %}
+</div>
+
+{% if results %}
+<ol class="result-list">
+  {% for r in results %}
+  <li class="result-card sample-card{% if r.exact %} is-exact{% endif %}" style="--i: {{ loop.index0 }}">
+    <span class="rank">#{{ r.rank }}</span>
+    <div class="result-main">
+      <div class="result-title-row">
+        <a class="result-title" href="{{ r.url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a>
+      </div>
+      <div class="result-meta">
+        <span class="oj-tag">{{ r.source }}</span>
+        <span class="match-tag{% if r.exact %} exact{% endif %}">{{ t.sample_exact if r.exact else t.sample_partial }}</span>
+        <span>{{ t.sample_no.format(n=r.sample_no) }}</span>
+        <a class="meta-link" href="{{ url_for('problem', pid=r.pid, **_detail_args) }}" title="{{ t.view_problem }}">📄 {{ t.view_problem }}</a>
+        {% if r.duplicates %}
+        <details class="dups">
+          <summary>{{ t.sample_same.format(n=r.duplicates|length) }}</summary>
+          <ul>
+            {% for d in r.duplicates %}
+            <li>
+              <span class="oj-tag">{{ d.source }}</span>
+              <a class="t" href="{{ d.url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a>
+              <a class="meta-link" href="{{ url_for('problem', pid=d.pid, **_detail_args) }}" title="{{ t.view_problem }}">📄</a>
+              <span class="num">{{ t.sample_no.format(n=d.sample_no) }}</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </div>
+      <div class="sample-preview">
+        <div><span class="sample-cap">{{ t.sample_input_label }}</span><pre>{{ r.sample_in }}</pre></div>
+        <div><span class="sample-cap">{{ t.sample_output_label }}</span><pre>{{ r.sample_out }}</pre></div>
+      </div>
+    </div>
+    <div class="score-col" title="{{ t.sample_match_tip }}">
+      <span class="score-num">{{ "%.0f"|format(r.score * 100) }}%</span>
+      <span class="score-bar"><span style="width: {{ '%.1f'|format(([[r.score, 0]|max, 1]|min) * 100) }}%"></span></span>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% else %}
 <div class="results-toolbar glass">
   <p class="summary">
     {{ t.summary.format(total=total, page=page, max_page=max_page, elapsed=elapsed) | safe }}
@@ -42,7 +110,7 @@
       </div>
       <div class="result-meta">
         <span class="oj-tag">{{ r.source }}</span>
-        <a class="meta-link" href="{{ url_for('problem', pid=r.pid, lang=lang, qid=query_id, page=page, oj=oj_link, mmr=('1' if params.mmr else '0'), dedup=('1' if params.dedup else '0'), cluster=params.cluster) }}" title="{{ t.view_problem }}">📄 {{ t.view_problem }}</a>
+        <a class="meta-link" href="{{ url_for('problem', pid=r.pid, **_detail_args) }}" title="{{ t.view_problem }}">📄 {{ t.view_problem }}</a>
         {% if r.orig_rank != r.rank %}<span>{{ t.orig_rank }} #{{ r.orig_rank }}</span>{% endif %}
         {% if r.duplicates %}
         <details class="dups">
@@ -52,7 +120,7 @@
             <li>
               <span class="oj-tag">{{ d.source }}</span>
               <a class="t" href="{{ d.url | safe_url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a>
-              <a class="meta-link" href="{{ url_for('problem', pid=d.pid, lang=lang, qid=query_id, page=page, oj=oj_link, mmr=('1' if params.mmr else '0'), dedup=('1' if params.dedup else '0'), cluster=params.cluster) }}" title="{{ t.view_problem }}">📄</a>
+              <a class="meta-link" href="{{ url_for('problem', pid=d.pid, **_detail_args) }}" title="{{ t.view_problem }}">📄</a>
               <span class="num">{{ "%.4f"|format(d.score) }}</span>
             </li>
             {% endfor %}
@@ -68,7 +136,10 @@
   </li>
   {% endfor %}
 </ol>
+{% endif %}
+{% endif %}
 
+{% if results %}
 <nav class="pager" aria-label="pagination">
   {% if max_page > 1 %}
   <ul class="pagination">
@@ -96,6 +167,6 @@
   {% endif %}
 </nav>
 {% else %}
-<div class="empty-state glass">🔍 {{ t.no_data if t.no_data else '' }}</div>
+<div class="empty-state glass">🔍 {{ t.sample_empty if search_mode == 'sample' else (t.no_data if t.no_data else '') }}</div>
 {% endif %}
 {% endif %}

@@ -7,8 +7,10 @@ import secrets
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -17,6 +19,7 @@ from markupsafe import Markup, escape
 from werkzeug.datastructures import MultiDict
 
 from retrieval.example_queries import EXAMPLE_QUERIES
+from retrieval.samples import EXACT_LIMIT, FUZZY_LIMIT, MAX_QUERY_CHARS as SAMPLE_MAX_CHARS, SampleService, default_cache_dir
 from retrieval.search_context import SearchContextStore
 
 import retrieval.insights as insights_mod
@@ -90,6 +93,34 @@ I18N = {
         "no_data": "暂无数据",
         "mock_banner": "调试模式：未加载模型，查询向量由已有题目 embedding 近似生成",
         "dup_groups": "合并 {n} 组重复",
+        # --- sample search ---
+        "mode_text": "题意搜索",
+        "mode_sample": "样例搜索",
+        "sample_input_label": "样例输入",
+        "sample_output_label": "样例输出",
+        "sample_optional": "可只填一边",
+        "sample_input_ph": "粘贴样例输入…",
+        "sample_output_ph": "粘贴样例输出…",
+        "sample_hint": "忽略空白与换行差异，区分大小写；先列精确命中，再按匹配度列出部分匹配（最多 {limit} 题）。",
+        "sample_examples": "示例",
+        "sample_summary": "精确命中 <strong>{exact}</strong> 题，部分匹配 <strong>{fuzzy}</strong> 题，页 {page}/{max_page}，耗时 {elapsed:.1f} ms",
+        "sample_truncated": "部分匹配共 {raw} 题，仅保留匹配度最高的 {limit} 题",
+        "sample_exact_truncated": "精确命中共 {raw} 题，仅显示前 {limit} 题",
+        "sample_short": "查询过短，仅做精确匹配",
+        "sample_exact": "精确命中",
+        "sample_partial": "部分匹配",
+        "sample_no": "样例 {n}",
+        "sample_same": "另有 {n} 道题样例相同",
+        "sample_loading": "样例索引正在加载，请稍后重试。",
+        "sample_unavailable": "样例搜索暂不可用。",
+        "sample_empty": "没有找到匹配的题目",
+        "sample_dedup_tip": "将样例完全相同的题折叠为一条",
+        "sample_match_tip": "匹配度：查询覆盖率与样例覆盖率的加权",
+        "sample_too_long": "样例过长，每栏最多 {n} 个字符。",
+        "sample_need_input": "请填写样例输入或样例输出。",
+        "sample_ex_exact": "完整样例",
+        "sample_ex_values": "LeetCode 只贴取值",
+        "sample_ex_input": "只填输入",
     },
     "en": {
         "site_name" : "CPRet: Competitive Programming Problem Retrieval",
@@ -158,6 +189,34 @@ I18N = {
         "no_data": "No data yet",
         "mock_banner": "Debug mode: model not loaded; query vectors are approximated from stored problem embeddings",
         "dup_groups": "{n} duplicate groups merged",
+        # --- sample search ---
+        "mode_text": "Statement",
+        "mode_sample": "Sample I/O",
+        "sample_input_label": "Sample input",
+        "sample_output_label": "Sample output",
+        "sample_optional": "either side is enough",
+        "sample_input_ph": "Paste a sample input…",
+        "sample_output_ph": "Paste a sample output…",
+        "sample_hint": "Whitespace and line breaks are ignored; case-sensitive. Exact matches first, then partial matches by similarity (up to {limit}).",
+        "sample_examples": "Examples",
+        "sample_summary": "<strong>{exact}</strong> exact, <strong>{fuzzy}</strong> partial, page {page}/{max_page}, {elapsed:.1f} ms",
+        "sample_truncated": "{raw} partial matches; only the best {limit} are kept",
+        "sample_exact_truncated": "{raw} exact matches; only the first {limit} are shown",
+        "sample_short": "Query too short; exact matching only",
+        "sample_exact": "Exact",
+        "sample_partial": "Partial",
+        "sample_no": "Sample {n}",
+        "sample_same": "{n} more with identical samples",
+        "sample_loading": "The sample index is still loading. Please retry shortly.",
+        "sample_unavailable": "Sample search is unavailable.",
+        "sample_empty": "No matching problems",
+        "sample_dedup_tip": "Fold problems whose samples are identical into one entry",
+        "sample_match_tip": "Similarity: weighted query coverage and sample coverage",
+        "sample_too_long": "Sample is too long; at most {n} characters per box.",
+        "sample_need_input": "Please enter a sample input or output.",
+        "sample_ex_exact": "Full sample",
+        "sample_ex_values": "LeetCode values only",
+        "sample_ex_input": "Input only",
     },
 }
 
@@ -167,6 +226,7 @@ JS_I18N_KEYS = (
     "clear_filter", "cluster_filter_active", "clusters_empty", "insights_hint",
     "search_count", "moving_average", "date", "no_data", "selected_count",
     "view_problem", "show_all",
+    "sample_loading", "sample_unavailable", "sample_too_long", "sample_need_input",
 )
 
 
@@ -226,6 +286,17 @@ DEDUP_THRESHOLD = float(env_number("DEDUP_THRESHOLD", 0.92, 0.5, 1.0))
 MMR_LAMBDA = float(env_number("MMR_LAMBDA", 0.7, 0.0, 1.0))
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(env_number("PORT", 5000, 1, 65535, int))
+SAMPLE_SEARCH = env_flag("SAMPLE_SEARCH", default=True)
+SAMPLE_CACHE_SIZE = 64
+SAMPLE_SNIPPET_LINES = 6
+SAMPLE_SNIPPET_CHARS = 360
+SEARCH_MODES = ("text", "sample")
+# Real samples from the problem set: exact match, LeetCode values only, input only.
+SAMPLE_EXAMPLES = (
+    {"key": "sample_ex_exact", "input": "6 6 4", "output": "4"},
+    {"key": "sample_ex_values", "input": "[2,7,11,15]\n9", "output": "[0,1]"},
+    {"key": "sample_ex_input", "input": "5\n5\n1\n3\n2\n4", "output": ""},
+)
 # ------------------------------------- #
 
 
@@ -342,7 +413,7 @@ def search_request_args() -> MultiDict:
     if not isinstance(payload, dict):
         raise ValueError("invalid_search_payload")
     args = MultiDict()
-    for key in ("q", "qid", "lang", "page", "mmr", "dedup", "cluster", "count", "oj"):
+    for key in ("q", "qid", "lang", "page", "mmr", "dedup", "cluster", "count", "oj", "mode", "input", "output"):
         if key not in payload or payload[key] is None:
             continue
         values = payload[key] if key == "oj" and isinstance(payload[key], list) else [payload[key]]
@@ -351,27 +422,49 @@ def search_request_args() -> MultiDict:
         if len(values) > 100:
             raise ValueError("invalid_search_payload")
         for value in values:
-            if not isinstance(value, (str, int, bool)) or (key in ("q", "qid", "lang", "oj") and not isinstance(value, str)):
+            if not isinstance(value, (str, int, bool)) or (
+                    key in ("q", "qid", "lang", "oj", "mode", "input", "output") and not isinstance(value, str)):
                 raise ValueError("invalid_search_payload")
             args.add(key, "1" if value is True else "0" if value is False else str(value))
     return args
 
 
-def resolve_search_query(args) -> Tuple[str, Optional[str]]:
+def requested_mode(args) -> str:
+    mode = args.get("mode") or "text"
+    if mode not in SEARCH_MODES:
+        raise ValueError("invalid_search_mode")
+    return mode
+
+
+def is_new_query(args, mode: str) -> bool:
+    return ("input" in args or "output" in args) if mode == "sample" else "q" in args
+
+
+def resolve_search_query(args) -> Tuple[str, str, Optional[Tuple[str, str]], Optional[str]]:
+    """Return (mode, text query, sample (input, output) or None, query id)."""
     qid = args.get("qid")
-    if "q" in args:
-        query = args.get("q", "").strip()
+    mode = requested_mode(args)
+    query, sample = "", None
+    if is_new_query(args, mode):
+        if mode == "sample":
+            inp, out = args.get("input", ""), args.get("output", "")
+            if len(inp) > SAMPLE_MAX_CHARS or len(out) > SAMPLE_MAX_CHARS:
+                raise ValueError("sample_too_long")
+            if inp.strip() or out.strip():
+                sample = (inp, out)
+        else:
+            query = args.get("q", "").strip()
     elif qid:
-        query = _search_contexts.get(query_owner(), qid)
-        if query is None:
+        stored = _search_contexts.get(query_owner(), qid)
+        if isinstance(stored, str):
+            mode, query = "text", stored
+        elif isinstance(stored, tuple) and len(stored) == 3 and stored[0] == "sample":
+            mode, sample = "sample", (stored[1], stored[2])
+        else:
             raise ValueError("search_context_expired")
-    else:
-        query = ""
-    if query:
-        qid = _search_contexts.put(query_owner(), query, qid)
-    else:
-        qid = None
-    return query, qid
+    value = ("sample", *sample) if sample else query
+    qid = _search_contexts.put(query_owner(), value, qid) if value else None
+    return mode, query, sample, qid
 
 # ---------- Load model & data on startup ---------- #
 from retrieval.retrieval_state import ReadWriteLock, load_problem_data, model_fingerprint
@@ -382,23 +475,67 @@ emb_norms: Optional[np.ndarray] = None
 _retrieval_lock = ReadWriteLock()
 _hot_controller = None
 _local_admin = None
+sample_service: Optional[SampleService] = (
+    SampleService(cache_dir=default_cache_dir(), logger=lambda msg: print(msg, flush=True)) if SAMPLE_SEARCH else None)
+_sample_follow = False
+_sample_seq = 0
+_sample_seq_lock = threading.Lock()
+_sample_sha_cache: Dict[str, str] = {}
+_sample_cache: "OrderedDict[tuple, Tuple[list, Dict[str, Any]]]" = OrderedDict()
+_sample_cache_lock = threading.Lock()
+_active_data = None
+
+
+def _activate_samples(data) -> None:
+    """Point the sample index at ``data`` (built in the background; the old index keeps serving)."""
+    global _sample_seq
+    if sample_service is None:
+        return
+    with _sample_seq_lock:
+        _sample_seq += 1
+        seq = _sample_seq
+    texts = [p.get("text") or "" for p in data.probs]
+    sha = ((data.manifest or {}).get("sha256") or {}).get("problems.jsonl")
+    if sha:
+        sample_service.activate(sha, texts)
+        return
+
+    def checksum_then_activate() -> None:
+        from retrieval.retrieval_state import sha256_file
+
+        try:
+            key = os.path.abspath(PROB_PATH)
+            if key not in _sample_sha_cache:
+                _sample_sha_cache[key] = sha256_file(Path(key))
+            with _sample_seq_lock:
+                if seq == _sample_seq:
+                    sample_service.activate(_sample_sha_cache[key], texts)
+        except Exception as error:  # sample search stays unavailable; text search unaffected
+            print(f"[samples] cannot checksum {PROB_PATH}: {error!r}", flush=True)
+
+    threading.Thread(target=checksum_then_activate, name="sample-checksum", daemon=True).start()
 
 
 def activate_problem_data(data, query_tokens: int) -> None:
     global embs, emb_norms, probs, available_ojs, _oj_code, source_codes, MAX_QUERY_TOKENS
-    global SEARCH_TIME_STATS_PATH
+    global SEARCH_TIME_STATS_PATH, _active_data
     embs, emb_norms, probs = data.embeddings, data.norms, data.probs
     available_ojs, _oj_code, source_codes = data.available_ojs, data.oj_code, data.source_codes
+    _active_data = data
     MAX_QUERY_TOKENS = query_tokens
     timing_suffix = _TIMING_SUFFIX + (".8192" if query_tokens == 8192 else "")
     SEARCH_TIME_STATS_PATH = os.path.join(_APP_DIR, "search_time_stats.json" + timing_suffix)
     encode_query.cache_clear()
     rank_all.cache_clear()
     get_insights.cache_clear()
+    with _sample_cache_lock:
+        _sample_cache.clear()
+    if _sample_follow:
+        _activate_samples(data)
 
 
 def initialize_retriever() -> None:
-    global model, mock_encoder, _hot_controller, _retrieval_lock, _local_admin
+    global model, mock_encoder, _hot_controller, _retrieval_lock, _local_admin, _sample_follow
 
     if MOCK_MODEL and LOCAL_ADMIN_ENABLED:
         raise ValueError("Local hot updates require a real encoder, not MOCK_MODEL")
@@ -444,6 +581,8 @@ def initialize_retriever() -> None:
         atexit.register(_local_admin.close)
     print(f"Ready! {len(probs)} problems indexed.\n")
     init_search_stats_memory()
+    _sample_follow = True
+    _activate_samples(_active_data)
 
 
 @app.before_request
@@ -454,12 +593,12 @@ def acquire_retrieval_snapshot():
     if request.endpoint in ("api_search", "index"):
         try:
             g.search_args = search_request_args()
-            g.query, g.query_id = resolve_search_query(g.search_args)
+            g.search_mode, g.query, g.sample, g.query_id = resolve_search_query(g.search_args)
         except ValueError as error:
             if request.endpoint == "api_search":
                 return jsonify({"error": str(error)}), 410 if str(error) == "search_context_expired" else 400
             g.search_args = MultiDict()
-            g.query, g.query_id = "", None
+            g.search_mode, g.query, g.sample, g.query_id = "text", "", None, None
             g.query_error = str(error)
     _retrieval_lock.acquire_read()
     g.retrieval_read_locked = True
@@ -819,14 +958,135 @@ def build_results_page(
     return results
 
 
+def _sample_snippet(text: str) -> str:
+    lines = text.strip("\n").split("\n")
+    snippet = "\n".join(lines[:SAMPLE_SNIPPET_LINES])
+    cut = len(lines) > SAMPLE_SNIPPET_LINES
+    if len(snippet) > SAMPLE_SNIPPET_CHARS:
+        snippet, cut = snippet[:SAMPLE_SNIPPET_CHARS], True
+    return snippet + ("\n…" if cut else "")
+
+
+def oj_mask(oj_key: Tuple[str, ...]) -> Optional[np.ndarray]:
+    if len(oj_key) == len(available_ojs):
+        return None
+    codes = np.array([_oj_code[o] for o in oj_key], dtype=np.int32)
+    return np.isin(source_codes, codes)
+
+
+def sample_search_groups(index, generation: int, inp: str, out: str, oj_key: Tuple[str, ...],
+                         dedup: bool) -> Tuple[list, Dict[str, Any]]:
+    """Search and fold problems with identical samples; cached per index generation."""
+    key = (generation, len(probs), inp, out, oj_key, dedup)
+    with _sample_cache_lock:
+        cached = _sample_cache.get(key)
+        if cached is not None:
+            _sample_cache.move_to_end(key)
+            return cached
+    result = index.search(inp, out, allowed=oj_mask(oj_key), row_limit=len(probs))
+    groups: List[Tuple[Any, list]] = []
+    leaders: Dict[Tuple[str, str], int] = {}
+    for hit in result.hits:
+        fold = index.fold_key(hit.sample) if dedup else None
+        if fold is not None and fold in leaders:
+            groups[leaders[fold]][1].append(hit)
+            continue
+        if fold is not None:
+            leaders[fold] = len(groups)
+        groups.append((hit, []))
+    meta = {
+        "exact": sum(1 for hit, _ in groups if hit.exact),
+        "exact_total": result.exact_total,
+        "fuzzy_total": result.fuzzy_total,
+        "truncated_exact": result.exact_total > EXACT_LIMIT,
+        "truncated_fuzzy": result.fuzzy_threshold is not None,
+        "threshold": result.fuzzy_threshold,
+        "skipped": result.fuzzy_skipped,
+        "folded": len(result.hits) - len(groups),
+    }
+    value = (groups, meta)
+    with _sample_cache_lock:
+        _sample_cache[key] = value
+        while len(_sample_cache) > SAMPLE_CACHE_SIZE:
+            _sample_cache.popitem(last=False)
+    return value
+
+
+def execute_sample_search(
+    sample: Optional[Tuple[str, str]],
+    page: int,
+    selected_ojs: List[str],
+    title_fallback: str,
+    view: Optional[Dict[str, Any]] = None,
+    count: bool = True,
+) -> Dict[str, Any]:
+    view = view or {"dedup": True}
+    params = {"mmr": False, "dedup": bool(view["dedup"]), "cluster": None}
+    payload: Dict[str, Any] = {
+        "results": [], "total": 0, "elapsed": 0.0, "query_token_count": 0, "estimated_ms": None,
+        "max_page": 1, "params": params, "sample_meta": None, "sample_status": None,
+        "insights": {"k": 0, "clusters": [], "points": [], "query_point": None, "dup_groups": 0},
+    }
+    if not sample:
+        return payload
+    index, generation, state = sample_service.snapshot() if sample_service else (None, 0, "disabled")
+    if index is None:
+        payload["sample_status"] = "loading" if state in ("building", "empty") else "unavailable"
+        return payload
+    if count:
+        record_search()
+    tic = time.perf_counter()
+    groups, meta = sample_search_groups(index, generation, sample[0], sample[1],
+                                        tuple(sorted(selected_ojs)), params["dedup"])
+    total = len(groups)
+    start = (page - 1) * PAGE_SIZE
+    results = []
+    for rank, (hit, dups) in enumerate(groups[start:start + PAGE_SIZE], start=start + 1):
+        problem = probs[hit.row]
+        results.append({
+            "rank": rank,
+            "pid": hit.row,
+            "title": problem.get("title") or title_fallback,
+            "url": problem.get("url", "#"),
+            "source": problem.get("source", ""),
+            "score": hit.score,
+            "exact": hit.exact,
+            "sample_no": hit.sample_no,
+            "sample_in": _sample_snippet(index.inputs[hit.sample]),
+            "sample_out": _sample_snippet(index.outputs[hit.sample]),
+            "duplicates": [{
+                "pid": d.row,
+                "title": probs[d.row].get("title") or title_fallback,
+                "url": probs[d.row].get("url", "#"),
+                "source": probs[d.row].get("source", ""),
+                "sample_no": d.sample_no,
+            } for d in dups],
+        })
+    payload.update(
+        results=results,
+        total=total,
+        elapsed=(time.perf_counter() - tic) * 1000,
+        max_page=max(1, math.ceil(total / PAGE_SIZE)),
+        sample_meta={**meta, "fuzzy": total - meta["exact"]},
+    )
+    return payload
+
+
 def _common_context(lang: str) -> Dict[str, Any]:
     t = dict(I18N[lang])
     t["placeholder"] = t["placeholder"].format(max_tokens=MAX_QUERY_TOKENS)
+    t["sample_hint"] = t["sample_hint"].format(limit=FUZZY_LIMIT)
+    t["sample_too_long"] = t["sample_too_long"].format(n=SAMPLE_MAX_CHARS)
     return {
         "lang": lang,
         "t": t,
         "js_i18n": {k: t[k] for k in JS_I18N_KEYS},
         "example_queries": EXAMPLE_QUERIES[lang],
+        "sample_examples": SAMPLE_EXAMPLES,
+        "sample_search_enabled": sample_service is not None,
+        "sample_max_chars": SAMPLE_MAX_CHARS,
+        "fuzzy_limit": FUZZY_LIMIT,
+        "exact_limit": EXACT_LIMIT,
         "mock_mode": MOCK_MODEL,
     }
 
@@ -844,10 +1104,12 @@ def inject_static_helpers() -> Dict[str, Any]:
     def lang_url(target: str) -> str:
         """Current page URL with ?lang= replaced (keeps other query args)."""
         args = (g.search_args if "search_args" in g else request.args).to_dict(flat=False)
-        args.pop("q", None)
-        args.pop("count", None)
+        for key in ("q", "count", "input", "output"):
+            args.pop(key, None)
         if g.get("query_id"):
             args["qid"] = [g.query_id]
+        if g.get("search_mode") == "sample":
+            args["mode"] = ["sample"]
         args["lang"] = [target]
         endpoint = request.endpoint or "index"
         try:
@@ -870,8 +1132,16 @@ def safe_url(value: Any) -> str:
 
 def _template_args(q: str, page: int, selected_ojs: List[str], payload: Dict[str, Any]) -> Dict[str, Any]:
     all_selected = len(selected_ojs) == len(available_ojs)
+    sample = g.get("sample")
+    mode = g.get("search_mode") or "text"
+    if mode == "text" and not q and g.get("search_args") is not None and g.search_args.get("mode") == "sample":
+        mode = "sample"
     return {
         "query": q,
+        "search_mode": mode,
+        "sample_input": sample[0] if sample else "",
+        "sample_output": sample[1] if sample else "",
+        "has_query": bool(q or sample),
         "query_id": g.get("query_id"),
         "query_error": g.get("query_error"),
         "page": page,
@@ -879,8 +1149,17 @@ def _template_args(q: str, page: int, selected_ojs: List[str], payload: Dict[str
         "selected_ojs": selected_ojs,
         "oj_link": None if all_selected else selected_ojs,
         "available_ojs": available_ojs,
+        "sample_meta": None,
+        "sample_status": None,
         **payload,
     }
+
+
+def _run_search(page: int, selected_ojs: List[str], title_fallback: str, view: Dict[str, Any],
+                count: bool) -> Dict[str, Any]:
+    if g.get("search_mode") == "sample":
+        return execute_sample_search(g.get("sample"), page, selected_ojs, title_fallback, view, count)
+    return execute_search(g.query, page, selected_ojs, title_fallback, view, count)
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -893,9 +1172,9 @@ def index() -> str:
     page = parse_page(args.get("page", "1"))
     selected_ojs = get_selected_ojs_from_args(args)
     view = parse_view_params(args)
-    count = parse_bool(args.get("count"), "q" in args)
+    count = parse_bool(args.get("count"), is_new_query(args, g.search_mode))
 
-    payload = execute_search(q, page, selected_ojs, t["untitled"], view, count)
+    payload = _run_search(page, selected_ojs, t["untitled"], view, count)
 
     return render_template(
         "index.html",
@@ -912,14 +1191,17 @@ def api_search():
 
     args = g.search_args
     q = g.query
-    if not q:
+    if not q and not g.sample:
         return jsonify({"error": "empty_query"}), 400
 
     page = parse_page(args.get("page", "1"))
     selected_ojs = get_selected_ojs_from_args(args)
     view = parse_view_params(args)
-    count = parse_bool(args.get("count"), "q" in args)
-    payload = execute_search(q, page, selected_ojs, t["untitled"], view, count)
+    count = parse_bool(args.get("count"), is_new_query(args, g.search_mode))
+    payload = _run_search(page, selected_ojs, t["untitled"], view, count)
+    if payload.get("sample_status"):
+        error = f"sample_index_{payload['sample_status']}"
+        return jsonify({"error": error, "query_id": g.query_id}), 503, {"Retry-After": "5"}
 
     html = render_template(
         "_search_results.html",
@@ -929,6 +1211,7 @@ def api_search():
     return jsonify(
         {
             "html": html,
+            "mode": g.search_mode,
             "query_id": g.query_id,
             "elapsed": payload["elapsed"],
             "query_token_count": payload["query_token_count"],
@@ -938,6 +1221,7 @@ def api_search():
             "max_page": payload["max_page"],
             "insights": payload["insights"],
             "params": payload["params"],
+            "sample": payload.get("sample_meta"),
         }
     )
 
