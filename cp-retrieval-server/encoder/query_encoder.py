@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import threading
+import time
 from typing import Sequence
 
 import numpy as np
@@ -26,6 +28,10 @@ class QueryEncoder:
         self.backend = backend
         self.max_seq_length = max_seq_length
         self._lock = threading.RLock()
+        self._prio_cond = threading.Condition()
+        self._active_users = 0
+        self._bg_running = False
+        self._last_user_end = 0.0
 
         if backend == "sentence_transformers":
             import torch
@@ -127,16 +133,71 @@ class QueryEncoder:
             return len(self.tokenizer(text.strip(), add_special_tokens=True,
                                       truncation=False)["input_ids"])
 
-    def encode_at_length(self, text: str, length: int) -> np.ndarray:
+    @contextmanager
+    def _user_slot(self):
+        with self._prio_cond:
+            self._active_users += 1
+            try:
+                self._prio_cond.wait_for(lambda: not self._bg_running)
+            except BaseException:
+                self._active_users -= 1
+                self._prio_cond.notify_all()
+                raise
+        try:
+            yield
+        finally:
+            with self._prio_cond:
+                self._active_users -= 1
+                self._last_user_end = time.monotonic()
+                self._prio_cond.notify_all()
+
+    @contextmanager
+    def _background_slot(self, idle_wait: float = 0.0, cancelled=None):
+        wait_s = max(0.0, float(idle_wait))
+        with self._prio_cond:
+            while True:
+                if cancelled is not None and cancelled.is_set():
+                    raise RuntimeError("Bundle build cancelled")
+                if self._active_users > 0 or self._bg_running:
+                    self._prio_cond.wait(timeout=0.25)
+                    continue
+                if wait_s > 0.0 and self._last_user_end > 0.0:
+                    remaining = wait_s - (time.monotonic() - self._last_user_end)
+                    if remaining > 0.0:
+                        self._prio_cond.wait(timeout=min(remaining, 0.25))
+                        continue
+                self._bg_running = True
+                break
+        try:
+            yield
+        finally:
+            with self._prio_cond:
+                self._bg_running = False
+                self._prio_cond.notify_all()
+
+    def encode_at_length(
+        self,
+        text: str,
+        length: int,
+        *,
+        background: bool = False,
+        idle_wait: float = 0.0,
+        cancelled=None,
+    ) -> np.ndarray:
         if type(length) is not int or not 1 <= length <= self.capacity:
             raise ValueError(f"Query length must be between 1 and {self.capacity}")
         if getattr(self, "_vllm_mode", "sync") == "async":
             return self._encode_async([text], length, priority=10)[0]
-        with self._lock:
+        slot = (
+            self._background_slot(idle_wait=idle_wait, cancelled=cancelled)
+            if background
+            else self._user_slot()
+        )
+        with slot, self._lock:
             previous = self.max_seq_length
             self.set_max_seq_length(length)
             try:
-                return self.encode(text)
+                return self._encode_batch_locked([text])[0]
             finally:
                 self.set_max_seq_length(previous)
 
@@ -148,29 +209,32 @@ class QueryEncoder:
                                       truncation=True, max_length=limit)["input_ids"] for text in texts]
         return self._normalise(self._async_pooler.encode_batch(prompts, priority=priority))
 
+    def _encode_batch_locked(self, texts: Sequence[str]) -> np.ndarray:
+        texts = [text.strip() for text in texts]
+        if self.backend == "sentence_transformers":
+            import torch
+
+            embeddings = self._model.encode(
+                texts,
+                batch_size=4,
+                convert_to_tensor=True,
+                show_progress_bar=False,
+            ).to(torch.float32).cpu().numpy()
+        else:
+            prompts = [{"prompt_token_ids": self.token_ids(text)} for text in texts]
+            outputs = self._model.embed(prompts, use_tqdm=False)
+            embeddings = np.asarray(
+                [output.outputs.embedding for output in outputs], dtype=np.float32
+            )
+        return self._normalise(embeddings)
+
     def encode_batch(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:
             raise ValueError("At least one query is required")
         if getattr(self, "_vllm_mode", "sync") == "async":
             return self._encode_async(texts)
-        texts = [text.strip() for text in texts]
-        with self._lock:
-            if self.backend == "sentence_transformers":
-                import torch
-
-                embeddings = self._model.encode(
-                    texts,
-                    batch_size=4,
-                    convert_to_tensor=True,
-                    show_progress_bar=False,
-                ).to(torch.float32).cpu().numpy()
-            else:
-                prompts = [{"prompt_token_ids": self.token_ids(text)} for text in texts]
-                outputs = self._model.embed(prompts, use_tqdm=False)
-                embeddings = np.asarray(
-                    [output.outputs.embedding for output in outputs], dtype=np.float32
-                )
-        return self._normalise(embeddings)
+        with self._user_slot(), self._lock:
+            return self._encode_batch_locked(texts)
 
     @staticmethod
     def _normalise(embeddings: np.ndarray) -> np.ndarray:
@@ -184,7 +248,12 @@ class QueryEncoder:
         return self.encode_batch([text])[0]
 
     def status(self) -> dict:
-        result = {"backend": self.backend, "mode": getattr(self, "_vllm_mode", "sync")}
+        result = {
+            "backend": self.backend,
+            "mode": getattr(self, "_vllm_mode", "sync"),
+            "active_users": self._active_users,
+            "background_running": self._bg_running,
+        }
         if hasattr(self, "_engine_options"):
             result.update({key: self._engine_options[key] for key in
                            ("max_num_seqs", "max_num_batched_tokens", "enable_chunked_prefill")})

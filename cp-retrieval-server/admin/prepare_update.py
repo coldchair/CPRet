@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict, deque
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -34,9 +35,64 @@ def stable_order(old: list[dict], incoming: list[dict]) -> list[int]:
     return order
 
 
+def _load_checkpoint(checkpoint_dir: Path | None, fingerprint: str, target_length: int, dimension: int) -> dict[str, np.ndarray]:
+    if checkpoint_dir is None or not checkpoint_dir.is_dir():
+        return {}
+    meta_path = checkpoint_dir / "meta.json"
+    keys_path = checkpoint_dir / "keys.txt"
+    vecs_path = checkpoint_dir / "vecs.f32"
+    if not (meta_path.is_file() and keys_path.is_file() and vecs_path.is_file()):
+        return {}
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if (
+        meta.get("fingerprint") != fingerprint
+        or meta.get("target_length") != target_length
+        or meta.get("dimension") != dimension
+    ):
+        return {}
+    keys = [line.strip() for line in keys_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    row_bytes = dimension * 4
+    n_vecs = vecs_path.stat().st_size // row_bytes
+    count = min(len(keys), n_vecs)
+    if count <= 0:
+        return {}
+    raw = np.fromfile(vecs_path, dtype=np.float32, count=count * dimension).reshape(count, dimension)
+    cached: dict[str, np.ndarray] = {}
+    for i in range(count):
+        vec = raw[i]
+        norm = float(np.linalg.norm(vec))
+        if np.all(np.isfinite(vec)) and norm > 0:
+            cached[keys[i]] = (vec / norm).copy()
+    return cached
+
+
+def _export_aligned_embs(vectors: np.ndarray, order: list[int], export_path: Path, dimension: int) -> None:
+    export_path = Path(export_path)
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    inv = np.empty(len(order), dtype=np.int64)
+    inv[np.asarray(order, dtype=np.int64)] = np.arange(len(order), dtype=np.int64)
+    tmp_path = export_path.with_name(f".{export_path.name}.tmp.{os.getpid()}")
+    try:
+        out_mm = np.lib.format.open_memmap(tmp_path, mode="w+", dtype=np.float32, shape=(len(order), dimension))
+        try:
+            for start in range(0, len(order), 4096):
+                out_mm[start:start + 4096] = vectors[inv[start:start + 4096]]
+            out_mm.flush()
+        finally:
+            del out_mm
+        os.replace(tmp_path, export_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
 def prepare_bundle(input_path: Path, output_dir: Path, base, fingerprint: str,
                    target_length: int, token_count, encode_one=None, precomputed=None,
-                   progress=None, cancelled=None) -> dict:
+                   progress=None, cancelled=None, export_input_embs: Path | None = None,
+                   checkpoint_dir: Path | None = None) -> dict:
     if target_length not in (2048, 8192):
         raise ValueError("Bundle length must be 2048 or 8192")
     if output_dir.exists():
@@ -58,10 +114,43 @@ def prepare_bundle(input_path: Path, output_dir: Path, base, fingerprint: str,
         if base_length == target_length or token_count(text) <= min(base_length, target_length):
             reusable.setdefault(text_key(text), index)
 
+    dimension = base.embeddings.shape[1]
+    cached = _load_checkpoint(checkpoint_dir, fingerprint, target_length, dimension)
+    plan_seen: set[str] = set()
+    compute_total = 0
+    for row in records:
+        text = row["text"]
+        if not text.strip():
+            continue
+        key = text_key(text)
+        if key in plan_seen:
+            continue
+        plan_seen.add(key)
+        if key in reusable or (precomputed is not None and key in precomputed) or key in cached:
+            continue
+        compute_total += 1
+
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".building-", dir=output_dir.parent))
-    dimension = base.embeddings.shape[1]
-    counters = {"reused": 0, "computed_unique": 0, "deduplicated": 0, "precomputed": 0}
+    counters = {"reused": 0, "computed_unique": 0, "deduplicated": 0, "precomputed": 0, "resumed": 0}
+    ckpt_keys = None
+    ckpt_vecs = None
+    if checkpoint_dir is not None and compute_total > 0:
+        checkpoint_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        meta_path = checkpoint_dir / "meta.json"
+        if not cached:
+            meta_path.write_text(
+                json.dumps({"fingerprint": fingerprint, "target_length": target_length, "dimension": dimension}),
+                encoding="utf-8",
+            )
+            (checkpoint_dir / "keys.txt").write_text("", encoding="utf-8")
+            (checkpoint_dir / "vecs.f32").write_bytes(b"")
+        ckpt_keys = (checkpoint_dir / "keys.txt").open("a", encoding="utf-8")
+        ckpt_vecs = (checkpoint_dir / "vecs.f32").open("ab")
+
+    if progress is not None:
+        progress({"done": 0, "total": len(records), "compute_total": compute_total, **counters})
+
     try:
         vectors = np.lib.format.open_memmap(staging / "embeddings.npy", mode="w+",
                                             dtype=np.float32, shape=(len(records), dimension))
@@ -70,6 +159,7 @@ def prepare_bundle(input_path: Path, output_dir: Path, base, fingerprint: str,
             if cancelled is not None and cancelled.is_set():
                 raise RuntimeError("Bundle build cancelled")
             key = text_key(row["text"])
+            computed_now = False
             if not row["text"].strip():
                 vector = base.embeddings[index]
                 counters["reused"] += 1
@@ -82,20 +172,32 @@ def prepare_bundle(input_path: Path, output_dir: Path, base, fingerprint: str,
             elif key in reusable:
                 vector = base.embeddings[reusable[key]]
                 counters["reused"] += 1
+            elif key in cached:
+                vector = cached[key]
+                counters["resumed"] += 1
             else:
                 if encode_one is None:
                     raise ValueError(f"Missing compatible embedding for row {index}; compute this text at {target_length} tokens")
                 vector = encode_one(row["text"], target_length)
                 counters["computed_unique"] += 1
+                computed_now = True
             vector = np.asarray(vector, dtype=np.float32)
             if vector.shape != (dimension,) or not np.all(np.isfinite(vector)) or np.linalg.norm(vector) <= 0:
                 raise ValueError(f"Invalid generated embedding at row {index}")
-            vectors[index] = vector / np.linalg.norm(vector)
+            normed = vector / np.linalg.norm(vector)
+            vectors[index] = normed
+            if computed_now and ckpt_keys is not None and ckpt_vecs is not None:
+                ckpt_vecs.write(normed.astype(np.float32, copy=False).tobytes())
+                ckpt_vecs.flush()
+                ckpt_keys.write(key + "\n")
+                ckpt_keys.flush()
             if row["text"].strip():
                 completed[key] = index
-            if progress is not None and (index % 100 == 0 or index + 1 == len(records)):
-                progress({"done": index + 1, "total": len(records), **counters})
+            if progress is not None and (computed_now or index % 2000 == 0 or index + 1 == len(records)):
+                progress({"done": index + 1, "total": len(records), "compute_total": compute_total, **counters})
         vectors.flush()
+        if export_input_embs is not None:
+            _export_aligned_embs(vectors, order, export_input_embs, dimension)
         del vectors
         with (staging / "problems.jsonl").open("w", encoding="utf-8") as stream:
             for record in records:
@@ -110,8 +212,20 @@ def prepare_bundle(input_path: Path, output_dir: Path, base, fingerprint: str,
         if output_dir.exists():
             raise ValueError("Output bundle appeared during build; refusing overwrite")
         staging.rename(output_dir)
+        if ckpt_keys is not None:
+            ckpt_keys.close()
+            ckpt_keys = None
+        if ckpt_vecs is not None:
+            ckpt_vecs.close()
+            ckpt_vecs = None
+        if checkpoint_dir is not None and checkpoint_dir.exists():
+            shutil.rmtree(checkpoint_dir, ignore_errors=True)
         return manifest
     finally:
+        if ckpt_keys is not None:
+            ckpt_keys.close()
+        if ckpt_vecs is not None:
+            ckpt_vecs.close()
         if staging.exists():
             shutil.rmtree(staging)
 

@@ -128,6 +128,10 @@ def main() -> None:
     build.add_argument("--input", type=Path, required=True)
     build.add_argument("--version", required=True)
     build.add_argument("--tokens", type=int, choices=(2048, 8192), default=8192)
+    build.add_argument("--export-embs", type=Path, default=None)
+    build.add_argument("--auto-reload", action="store_true")
+    build.add_argument("--idle-wait", type=float, default=None)
+    build.add_argument("--item-gap", type=float, default=None)
     commands.add_parser("cancel-build")
     args = parser.parse_args()
     message = {"command": args.command}
@@ -139,6 +143,14 @@ def main() -> None:
             message["tokens"] = args.query_tokens
     if args.command == "build":
         message.update(input=str(args.input.resolve()), version=args.version, tokens=args.tokens)
+        if args.export_embs is not None:
+            message["export_embs"] = str(args.export_embs.resolve())
+        if args.auto_reload:
+            message["auto_reload"] = True
+        if args.idle_wait is not None:
+            message["idle_wait"] = args.idle_wait
+        if args.item_gap is not None:
+            message["item_gap"] = args.item_gap
     response = send_command(args.socket, message)
     print(json.dumps(response, ensure_ascii=False, indent=2))
     if not response.get("ok"):
