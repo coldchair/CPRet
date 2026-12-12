@@ -28,7 +28,7 @@ usage() {
   bash run.sh rollback                      # 回滚上一次切换
   bash run.sh cancel-build
 
-  bash run.sh build updates/probs_2611.jsonl 2026-11 8192
+  bash run.sh build updates/probs_2612.jsonl 2026-12 8192
 
 外机生成/导入（prepare 不会自动切换网站）：
   bash run.sh prepare --input updates/probs_new.jsonl --output updates/2026-12 \
@@ -47,7 +47,7 @@ usage() {
   bash run.sh test                          # tests/ 与 local/ 的单元测试
 
 样例搜索：
-  bash run.sh samples updates/2026-11/problems.jsonl --stats  # 预先抽取样例缓存并打印覆盖率
+  bash run.sh samples updates/2026-12/problems.jsonl --stats  # 预先抽取样例缓存并打印覆盖率
   （服务启动/热更新时会在后台自动建索引；缓存缺失时自动抽取，期间样例搜索返回"加载中"）
   SAMPLE_SEARCH=0 关闭样例搜索；SAMPLE_CACHE_DIR 指定缓存目录（默认 .runtime/samples）。
 
@@ -86,8 +86,8 @@ if [[ -z "${PYTHON:-}" ]]; then
   PYTHON="$(command -v python)"
 fi
 export MODEL_PATH="${MODEL_PATH:-$APP_DIR/CPRetriever-Prob-Qwen3-4B-2510}"
-export EMB_PATH="${EMB_PATH:-$APP_DIR/probs_2611_embs.npy}"
-export PROB_PATH="${PROB_PATH:-$APP_DIR/probs_2611.jsonl}"
+export EMB_PATH="${EMB_PATH:-$APP_DIR/probs_2612_embs.npy}"
+export PROB_PATH="${PROB_PATH:-$APP_DIR/probs_2612.jsonl}"
 export LOCAL_ADMIN_SOCKET="${LOCAL_ADMIN_SOCKET:-$APP_DIR/.runtime/admin.sock}"
 export DATA_UPDATE_ROOT="${DATA_UPDATE_ROOT:-$APP_DIR/updates}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}"

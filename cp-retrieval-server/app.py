@@ -34,7 +34,7 @@ I18N = {
         "new_domain_info": "最新域名 <a href='https://cpret.online' target='_blank' class='alert-link'>cpret.online</a> · <a href='https://github.com/coldchair/CPRet' target='_blank' class='alert-link'>GitHub</a> · 题目库 <a href='https://huggingface.co/datasets/coldchair16/CPRet-Embeddings' target='_blank' class='alert-link'>Hugging Face 下载</a>",
         "paper_info": "📰 2025 年 9 月更新：🎉 恭喜！我们的项目论文 <a href='https://neurips.cc/virtual/2025/poster/121814' target='_blank'>CPRet</a> 被 NeurIPS 2025 D&B track 接收！",
         "info": "📢 2025 年 7 月更新：我们已升级模型并同步更新了题目数据库，检索效果更佳！",
-        "info2": "📢 2026 年 11 月更新：已更新题目库。",
+        "info2": "📢 2026 年 12 月更新：已更新题目库。",
         "placeholder": "输入题目描述或简略题意（超过 {max_tokens} token 的查询将被截断）…",
         "template_btn": "示例查询",
         "example_idea": "思路",
@@ -130,7 +130,7 @@ I18N = {
         "new_domain_info": "Domain <a href='https://cpret.online' target='_blank' class='alert-link'>cpret.online</a> · <a href='https://github.com/coldchair/CPRet' target='_blank' class='alert-link'>GitHub</a> · dataset <a href='https://huggingface.co/datasets/coldchair16/CPRet-Embeddings' target='_blank' class='alert-link'>Hugging Face</a>",
         "paper_info": "📰 September 2025 Update: 🎉 Congrats! Our project paper <a href='https://neurips.cc/virtual/2025/poster/121814' target='_blank'>CPRet</a> has been accepted by the NeurIPS 2025 D&B track!",
         "info": "📢 July 2025 Update: We've upgraded our model and synchronized the problem database for better retrieval!",
-        "info2": "📢 November 2026 Update: Problem database refreshed.",
+        "info2": "📢 December 2026 Update: Problem database refreshed.",
         "placeholder": "Enter problem description or simplified statement (queries longer than {max_tokens} tokens will be truncated)…",
         "template_btn": "Examples",
         "example_idea": "Idea",
@@ -265,8 +265,8 @@ MODEL_PATH = os.getenv("MODEL_PATH", "coldchair16/CPRetriever-Prob-Qwen3-4B-2510
 ENCODER_BACKEND = os.getenv("ENCODER_BACKEND", "sentence_transformers").strip().lower()
 _TIMING_SUFFIX = _STATS_SUFFIX or (".vllm" if ENCODER_BACKEND == "vllm" else "")
 SEARCH_TIME_STATS_PATH = os.path.join(_APP_DIR, "search_time_stats.json" + _TIMING_SUFFIX)
-EMB_PATH = os.getenv("EMB_PATH", "./probs_2611_embs.npy")
-PROB_PATH = os.getenv("PROB_PATH", "./probs_2611.jsonl")
+EMB_PATH = os.getenv("EMB_PATH", "./probs_2612_embs.npy")
+PROB_PATH = os.getenv("PROB_PATH", "./probs_2612.jsonl")
 # Memory-map embeddings instead of loading a normalised copy (saves RAM).
 EMB_MMAP = env_flag("EMB_MMAP", default=MOCK_MODEL)
 

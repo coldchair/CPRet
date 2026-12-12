@@ -26,7 +26,7 @@ cd cp-retrieval-server
 python scripts/download.py
 ```
 
-* New model `CPRetriever-Prob-Qwen3-4B-2510`: `probs_2611.jsonl`, `probs_2611_embs.npy`
+* New model `CPRetriever-Prob-Qwen3-4B-2510`: `probs_2612.jsonl`, `probs_2612_embs.npy`
 * Old model `CPRetriever-Prob`: `probs.jsonl`, `probs_embs.npy`
 
 ## 2. Install
@@ -73,7 +73,7 @@ bf16 is enabled by default; set `BF_16=0` if your device does not support it.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MODEL_PATH` / `PROB_PATH` / `EMB_PATH` | new model / `probs_2611*` | Model and data |
+| `MODEL_PATH` / `PROB_PATH` / `EMB_PATH` | new model / `probs_2612*` | Model and data |
 | `ENCODER_BACKEND` | `sentence_transformers` (`vllm` in `run.sh`) | Encoder backend |
 | `MAX_QUERY_TOKENS` | `2048` | Query truncation length (`2048` or `8192`) |
 | `ENGINE_MAX_QUERY_TOKENS` | `8192` | vLLM engine capacity |
@@ -138,12 +138,12 @@ curl -X POST http://127.0.0.1:5000/api/search \
 * Samples are extracted from problem statements (about 83% of problems) into `.runtime/samples/` (keyed by the
   problems file checksum) and indexed in a background thread at startup and after each hot update (~10 s, ~300 MB RAM).
   Until the first index is ready, sample searches return `503 sample_index_loading`.
-  Pre-build the cache with `bash run.sh samples updates/2026-11/problems.jsonl --stats`.
+  Pre-build the cache with `bash run.sh samples updates/2026-12/problems.jsonl --stats`.
   `SAMPLE_SEARCH=0` disables the feature; `SAMPLE_CACHE_DIR` changes the cache location.
 
 ## 6. About the Dataset
 
-The current problem database (collected up to **November 2026**) includes problems from:
+The current problem database (collected up to **December 2026**) includes problems from:
 [Codeforces](https://codeforces.com/), [Codeforces Gym](https://codeforces.com/gyms), [AtCoder](https://atcoder.jp/),
 [Leetcode](https://leetcode.com/), [SPOJ](https://www.spoj.com/), [Nowcoder](https://ac.nowcoder.com/),
 [Luogu](https://www.luogu.com.cn/), [Loj](https://loj.ac/), [CodeChef](https://www.codechef.com/dashboard),
