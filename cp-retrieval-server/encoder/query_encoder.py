@@ -63,6 +63,21 @@ class QueryEncoder:
                         return rows.to(ids.device)
 
                 backbone.set_input_embeddings(CPUEmbedding(backbone.get_input_embeddings()))
+                if self.capacity > 2048 and backbone.config.model_type == "qwen3":
+                    # Only the token-wise MLP is split. Attention still sees the full query.
+                    class ChunkedMLP(torch.nn.Module):
+                        def __init__(self, mlp):
+                            super().__init__()
+                            self.mlp = mlp
+
+                        def forward(self, x):
+                            if x.size(1) <= 2048:
+                                return self.mlp(x)
+                            return torch.cat([self.mlp(part) for part in x.split(2048, dim=1)], dim=1)
+
+                    for layer in backbone.layers:
+                        layer.mlp = ChunkedMLP(layer.mlp)
+                    self._low_vram_long_context = True
                 self._model.to("cuda")
             self._model.max_seq_length = max_seq_length
             self.tokenizer = self._model.tokenizer
@@ -237,12 +252,18 @@ class QueryEncoder:
         if self.backend == "sentence_transformers":
             import torch
 
-            embeddings = self._model.encode(
-                texts,
-                batch_size=4,
-                convert_to_tensor=True,
-                show_progress_bar=False,
-            ).to(torch.float32).cpu().numpy()
+            low_vram = getattr(self, "_low_vram_long_context", False)
+            try:
+                embeddings = self._model.encode(
+                    texts,
+                    batch_size=1 if low_vram else 4,
+                    convert_to_tensor=True,
+                    show_progress_bar=False,
+                ).to(torch.float32).cpu().numpy()
+            finally:
+                # Release large temporary blocks after long queries on 8 GB GPUs.
+                if low_vram and torch.cuda.memory_reserved() > 7500 * 1024**2:
+                    torch.cuda.empty_cache()
         else:
             prompts = [{"prompt_token_ids": self.token_ids(text)} for text in texts]
             outputs = self._model.embed(prompts, use_tqdm=False)
