@@ -52,6 +52,30 @@ bash run.sh help                           # All commands
 Run as a single process (threaded). Do not use multiple workers or preload.
 `run.sh start` also enables the local admin socket (see section 4).
 
+### 4B model on an 8 GB GPU
+
+The BF16 weights of `CPRetriever-Prob-Qwen3-4B-2510` alone occupy about 7,671 MiB. A model that loads successfully can still run out of VRAM during a long query. On an RTX A1000 under WSL2, PyTorch reserved up to 8,340 MiB for a 2,048-token query, exceeding the card's 8,188 MiB of physical VRAM.
+
+For a CUDA GPU with BF16 support, run this from `cp-retrieval-server/` with the model and data paths configured as above.
+
+```bash
+ST_CPU_LOOKUP=1 ST_FLASH_ATTN=0 BF_16=1 MAX_QUERY_TOKENS=2048 ENGINE_MAX_QUERY_TOKENS=2048 \
+  bash run.sh start sentence_transformers
+```
+
+The CPU looks up the input tokens and sends only the selected rows to the GPU. This frees about 741 MiB of VRAM while all 36 Transformer layers stay on the GPU. The model keeps BF16 precision and you can reuse the existing problem embeddings.
+
+We measured the following single-query encoding times on the same RTX A1000 with 2,048 input tokens. These timings exclude retrieval and HTTP overhead.
+
+| Configuration | Encoding time | Input tokens/s |
+| --- | ---: | ---: |
+| All weights on GPU, SDPA, KV cache enabled | 12.47 s | 164 |
+| All weights on GPU, SDPA, KV cache disabled | 11.49 s | 178 |
+| CPU lookup, SDPA, KV cache disabled | 1.05 s | 1,949 |
+| CPU lookup, FlashAttention 2, KV cache disabled | 1.02 s | 2,002 |
+
+We kept SDPA because its output matched the baseline on the test query (cosine similarity 1.000000). FlashAttention 2 gave 0.999757 and requires a compatible `flash-attn` installation. Available VRAM, batch size and query length affect these results. To restore the original Sentence Transformers behavior, set both `ST_CPU_LOOKUP=0` and `ST_FLASH_ATTN=0` and restart.
+
 ### Minimal: `python app.py`
 
 ```bash
@@ -82,6 +106,8 @@ bf16 is enabled by default; set `BF_16=0` if your device does not support it.
 | `VLLM_GPU_MEMORY_UTILIZATION` | `0.8` | vLLM GPU memory fraction |
 | `ENCODER_MAX_PENDING` / `ENCODER_TIMEOUT_SECONDS` | `32` / `120` | Queue limit (503 when full) and timeout (504) |
 | `BF_16` | `1` | bf16 inference |
+| `ST_CPU_LOOKUP` | `0` | Sentence Transformers only. Keep the input embedding table on CPU, run the remaining layers on CUDA and disable the KV cache. |
+| `ST_FLASH_ATTN` | `0` | Sentence Transformers only. Enable FlashAttention 2 with left padding and disable the KV cache. |
 | `HOST` / `PORT` | `0.0.0.0` / `5000` | Listen address |
 | `FLASK_SECRET_KEY` | random per start | Session key; set it to keep query IDs valid across restarts |
 | `MOCK_MODEL` | `0` | Debug mode without loading the model |
@@ -160,6 +186,6 @@ contact us (2317757009@qq.com) or open an issue/pull request.
 The service runs on **CPU** or **GPU**:
 
 * **2B old model** (`CPRetriever-Prob`): at least **16GB** of memory or VRAM.
-* **4B new model** (`CPRetriever-Prob-Qwen3-4B-2510`): **32GB or more** (fp32); with bf16, half of that.
+* **4B new model** (`CPRetriever-Prob-Qwen3-4B-2510`): **32GB or more** (fp32); with bf16, half of that. For 8 GB of VRAM, see the [CPU lookup configuration](#4b-model-on-an-8-gb-gpu).
 
 Typical query latency: **10–20 s** on CPU (8 cores), **0.1–1 s** on GPU (e.g., A800), depending on input length.

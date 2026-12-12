@@ -38,13 +38,36 @@ class QueryEncoder:
             from sentence_transformers import SentenceTransformer
 
             kwargs = {"torch_dtype": torch.bfloat16} if use_bf16 else {}
+            cpu_lookup = os.getenv("ST_CPU_LOOKUP") == "1"
+            if os.getenv("ST_FLASH_ATTN") == "1":
+                kwargs["attn_implementation"] = "flash_attention_2"
             self._model = SentenceTransformer(
-                model_path,
+                device="cpu" if cpu_lookup else None,
+                model_name_or_path=model_path,
                 trust_remote_code=True,
                 model_kwargs=kwargs,
             )
+            if cpu_lookup or kwargs.get("attn_implementation"):
+                backbone = self._model[0].auto_model
+                backbone.config.use_cache = False
+            if cpu_lookup:
+                # encode() calls .to(device) every time. Keep the frozen lookup
+                # tensor outside parameters/buffers so only selected rows move.
+                class CPUEmbedding(torch.nn.Module):
+                    def __init__(self, table):
+                        super().__init__()
+                        self.weight = table.weight.detach().cpu()
+
+                    def forward(self, ids):
+                        rows = torch.nn.functional.embedding(ids.cpu(), self.weight)
+                        return rows.to(ids.device)
+
+                backbone.set_input_embeddings(CPUEmbedding(backbone.get_input_embeddings()))
+                self._model.to("cuda")
             self._model.max_seq_length = max_seq_length
             self.tokenizer = self._model.tokenizer
+            if kwargs.get("attn_implementation") == "flash_attention_2":
+                self.tokenizer.padding_side = "left"
         else:
             from transformers import AutoConfig, AutoTokenizer
             from vllm.config import PoolerConfig

@@ -111,6 +111,8 @@ python scripts/download.py
 bash run.sh start
 ```
 
+**Using an 8 GB GPU?** See the [4B setup for 8 GB GPUs](cp-retrieval-server/README.md#4b-model-on-an-8-gb-gpu). Keeping the token embedding table on the CPU freed 741 MiB of VRAM on an RTX A1000 and reduced encoding time for a 2,048-token query from 12.47 s to 1.05 s.
+
 ---
 
 ## 🏋️‍♀️ Training Instructions
